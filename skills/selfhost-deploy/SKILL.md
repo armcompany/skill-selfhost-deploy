@@ -1,21 +1,37 @@
 ---
 name: selfhost-deploy
-description: Plan, deploy, or diagnose a Docker/Compose application on macOS with Colima or a Linux VPS. Use when service preservation, access, persistence, HTTPS, rollback, or reboot recovery require an evidence-based deployment plan.
+description: Host-agnostic workflow for planning, deploying, or diagnosing self-hosted Docker/Compose services across macOS with Colima, Linux VPS, and bare metal. Use for access, persistence, HTTPS, rollback, deploy-on-push, or reboot recovery; detect the actual host tools and avoid assuming vendors or infrastructure.
 ---
 
 # selfhost-deploy
 
+## Core principle
+
+> **Deploy is not complete until the application survives a host restart without manual intervention.**
+
+Everything else in this skill — persistence, security, health checks, auto-start, reboot recovery, rollback — exists to make that sentence true. A deploy that only works until the next reboot, power loss, or crash is an unfinished deploy, regardless of how well it runs right now.
+
 ## Goal
 
-Deploy projects repeatably and safely on self-hosted infrastructure, especially:
+Deploy projects repeatably and safely on self-hosted infrastructure, in a way that generalizes across hosts:
 
-- Mac Apple Silicon with macOS + Colima + Docker;
-- Linux VPS with Docker;
+- macOS with Colima + Docker, Linux VPS/bare metal with Docker, or other container runtimes;
 - multiple projects on the same host;
 - web frontend + API + database/cache/telemetry;
-- local access, private via Tailscale, or public via a domain.
+- local access, private via a Tailnet/VPN, or public via a domain.
 
-The skill must **investigate before changing**. Never assume variable names, ports, database, framework, repository layout, or migrations strategy.
+The skill must **investigate before changing**. Never assume variable names, ports, database, framework, repository layout, migrations strategy, init system, or which infrastructure tools (if any) are already installed.
+
+### Capabilities, not fixed requirements
+
+Tools like **Cloudflare Tunnel, Tailscale, Caddy/Nginx/Traefik, Colima, systemd, launchd** are examples of capabilities this skill knows how to detect, use, and preserve — they are not requirements the skill imposes. On any given host:
+
+- a **container runtime** may or may not be present, and may or may not auto-start (Docker Engine, Colima, Podman, containerd);
+- an **init/service manager** is whatever the OS provides (systemd on Linux, launchd on macOS) — never assume one exists where it doesn't;
+- a **reverse proxy or tunnel** for public access may be Cloudflare Tunnel, Caddy, Nginx, Traefik, a cloud load balancer, none of these, or something else entirely;
+- a **private network layer** may be Tailscale, WireGuard, a VPN, plain SSH, or nothing at all.
+
+Detect what's actually there (Phase 1, Phase 14.0), work with it, and only propose adding a capability when the user's requirements call for it. Do not hard-code a specific vendor's CLI/workflow into the general methodology — concrete tool names, tunnel identifiers, domains, and ports belong in the task instructions for a specific server, not in this skill's logic.
 
 ## Start here
 
@@ -54,8 +70,9 @@ The remaining sections are an operational reference. Read the phase that matches
    - `synchronize` may only be offered as a temporary bootstrap for a brand-new, empty database, with an explicit warning.
 
 7. **Secrets never go to Git.**
-   - Use `.env.production`, a secret manager, or equivalent.
-   - Ensure `.gitignore`.
+   - Keep backend/Compose secrets in an ignored private env file (for example `.env.production.private`) or a secret manager.
+   - Frontend `.env.production` may contain public `VITE_*` values only; Vite embeds them in the browser bundle.
+   - Ensure the private file is covered by `.gitignore`.
 
 8. **Vite frontend is build-time.**
    - Changing any `VITE_*` requires a rebuild.
@@ -75,9 +92,9 @@ The remaining sections are an operational reference. Read the phase that matches
     - restart;
     - chosen external access.
 
-11. **"Deploy works right now" is not the same as "deploy is done."**
+11. **The core principle applies to every deploy on a persistent host.**
     - Persistence, auto-start after reboot/power loss, health checks, dependency ordering, external access, and a documented rollback are part of "done," not optional extras.
-    - When the host is a persistent server (e.g., a Mac acting as a server), never declare success solely from `up -d --build`; the full stack must also come back on its own after the machine restarts, with no Terminal, `nohup`, `screen`, or `tmux` involved.
+    - Never declare success solely from `up -d --build`; the full stack must also come back on its own after the host restarts, with no Terminal, `nohup`, `screen`, or `tmux` involved. See Phase 14.
 
 ---
 
@@ -859,85 +876,80 @@ Validation: trigger `POST /hooks/project` with a correctly signed body for `refs
 
 ---
 
-## Phase 14 — Boot & power-loss recovery (macOS server)
+## Phase 14 — Boot recovery (auto-start after reboot)
 
-Use this phase whenever the host is a persistent macOS machine (e.g., a Mac mini/M1 acting as a server) that must recover the **entire** stack automatically after a reboot, power failure, macOS update, or unexpected shutdown — with nobody opening a Terminal or typing a command.
+This phase operationalizes the core principle: **deploy is not complete until the application survives a host restart without manual intervention.** Every self-hosted deploy must be evaluated for automatic recovery after a reboot, power loss, host update, or crash — regardless of OS. Do not treat this as optional polish, and do not apply a mechanism from one platform (e.g., macOS launchd) to another (e.g., a Linux VPS with systemd) just because it worked elsewhere.
 
-Expected chain:
+### 14.0 Detect the environment first
+
+Before prescribing any mechanism, identify:
+
+- OS and init system (macOS + launchd, Linux + systemd, other);
+- container runtime (Docker Engine natively, Docker Desktop, Colima-managed VM, Podman/containerd, managed by the VPS provider);
+- whether that runtime is already enabled to start at boot;
+- whether the reverse proxy/tunnel runs as a container (covered by its own restart policy) or as a separate host-level service;
+- whether a private network layer (Tailscale, WireGuard, or similar) is in use;
+- whether cloudflared/Cloudflare Tunnel is present.
+
+Only evaluate the checklist items that actually apply to this host; skip what isn't present instead of installing new components speculatively.
+
+### 14.1 Generic checklist
+
+Check, when applicable to the detected environment:
 
 ```text
-macOS boots
-  ↓
-Colima starts automatically
-  ↓
-Docker Engine becomes available
-  ↓
-containers with a restart policy come back
-  ↓
-project containers (API/DB/cache/frontend) return healthy
-  ↓
-cloudflared comes back
-  ↓
-Cloudflare Tunnel connects
-  ↓
-public hostnames (*.yourdomain) are online
-
-(in parallel)
-
-macOS boots → Tailscale comes back → SSH / private admin access
+[ ] container runtime starts automatically
+[ ] every production container has an adequate restart policy
+[ ] databases and volumes are persistent across restarts
+[ ] reverse proxy or tunnel starts automatically
+[ ] private network service starts automatically
+[ ] dependencies have healthchecks/retry (no permanent crash-loop on a slow dependency)
+[ ] public applications return with zero manual intervention after a real reboot test
 ```
 
-"Deploy" and "auto-recovering deploy" are different deliverables. Do not treat this phase as optional polish.
+### 14.2 Audit the current state first
 
-### 14.1 Audit the current state first
+Never install a new service unit/LaunchAgent/LaunchDaemon, or reinstall one, before checking what already exists and works.
 
-Never install a new LaunchAgent/LaunchDaemon or reinstall a service before checking what already exists. Run:
+Linux (systemd):
+
+```bash
+systemctl is-enabled docker
+systemctl status docker --no-pager
+systemctl list-unit-files | grep -Ei "cloudflared|tailscaled|docker"
+```
+
+macOS:
 
 ```bash
 brew services list
 colima status
+launchctl list | grep -Ei "colima|cloudflared|tailscale|docker"
+ls -la ~/Library/LaunchAgents ~/Library/LaunchDaemons 2>/dev/null
+ls -la /Library/LaunchDaemons 2>/dev/null
+```
+
+Common to both:
+
+```bash
 docker info
 docker ps
-launchctl list | grep -Ei "colima|cloudflared|tailscale|docker"
 ps aux | grep '[c]loudflared'
 ```
 
-Also inspect existing plists:
+Do not create a duplicate service for something already registered and working. If it's already correctly configured, only validate it — do not touch it.
 
-```bash
-ls -la ~/Library/LaunchAgents ~/Library/LaunchDaemons 2>/dev/null
-ls -la /Library/LaunchDaemons 2>/dev/null
-grep -l -Ei "colima|cloudflared|tailscale|docker" ~/Library/LaunchAgents/*.plist /Library/LaunchDaemons/*.plist 2>/dev/null
-```
+### 14.3 Container runtime auto-start
 
-Do not create a duplicate service for something that is already registered and working. If something is already correctly configured, only validate it — do not touch it.
+- **Linux with native Docker Engine**: most installers already enable it; confirm with `systemctl is-enabled docker`. If disabled, propose `sudo systemctl enable docker` — apply only with confirmation, since some managed VPS images intentionally leave startup to the provider's own tooling.
+- **macOS + Colima**: investigate the installed version's own supported mechanism first (`colima version`, `brew info colima`, `colima --help`). Prefer, in order: (1) a native/official autostart mechanism for that version, (2) a Homebrew service definition if `brew services` lists one, (3) only as a fallback, a **LaunchAgent** (not a LaunchDaemon) under `~/Library/LaunchAgents/`, since Colima's VM runs in the user's session.
+  Critical nuance: a LaunchAgent only starts once the user logs in, not at raw boot. If nobody is expected to log in physically, this requires **Automatic Login** (System Settings → Users & Groups → Login Options) — and **FileVault disables automatic login**. If FileVault is enabled, decide explicitly with the user whether to trade that control for unattended recovery; never disable FileVault silently.
+- **macOS + Docker Desktop**: check the "Start Docker Desktop when you log in" setting; it has the same login-dependency nuance as the LaunchAgent case above.
+- **Podman/containerd/other runtimes**: check their own systemd/launchd integration; do not assume Docker-specific flags or plists apply.
 
-### 14.2 Colima auto-start
+Validate with `colima status`/`docker info` (macOS) or `systemctl status docker` + `docker info` (Linux).
 
-Investigate the actually installed version and its supported mechanism before creating anything:
-
-```bash
-colima version
-brew info colima   # Homebrew formulas sometimes print autostart caveats
-colima --help | grep -i -A3 'start\|daemon\|service'
-```
-
-Prefer, in this order:
-
-1. A native/official mechanism exposed by the installed Colima version (check its own docs/`--help`/release notes for the version in use — do not assume flags that may not exist).
-2. A Homebrew-provided service definition, if `brew services` lists one for `colima`.
-3. Only as a fallback, a **LaunchAgent** (not a LaunchDaemon) under `~/Library/LaunchAgents/`, because Colima's VM runs in the user's session. Use `RunAtLoad` (and `KeepAlive` only if idempotent) to run `colima start` with the correct profile/runtime flags used in production.
-
-Critical nuance: a LaunchAgent only starts once the user logs in — not at raw boot. If nobody is expected to log in physically after a reboot, this requires **Automatic Login** to be enabled for that user (System Settings → Users & Groups → Login Options). Note that **FileVault disables automatic login**; if FileVault is enabled, decide explicitly with the user whether to trade that security control for unattended recovery — do not disable FileVault silently.
-
-Validate:
-
-```bash
-colima status
-docker info
-```
-
-### 14.3 Docker container restart policies
+### 14.4 Container restart policies
 
 Audit every project's containers, not just the one being deployed:
 
@@ -947,32 +959,35 @@ docker inspect -f '{{.Name}} -> {{.HostConfig.RestartPolicy.Name}}' $(docker ps 
 
 Every production container must use `restart: unless-stopped` (see Phase 6). Apply it in the Compose file that is the actual source of truth for that project — not with an ad-hoc `docker update --restart` on a running container that will be lost on the next `up --build`.
 
-This restart policy is inert until Docker itself is reachable, so 14.2 (Colima) and 14.3 (restart policies) only deliver recovery **together**.
+This restart policy is inert until the container runtime itself is reachable, so 14.3 (runtime auto-start) and 14.4 (restart policies) only deliver recovery **together**.
 
-### 14.4 cloudflared auto-start
+### 14.5 Reverse proxy / tunnel auto-start
 
-If a tunnel (e.g., `cloudflared tunnel run <name>`) was installed as a service (`cloudflared service install`), verify — do not reinstall blindly:
+If the reverse proxy or tunnel runs as a container, it is already covered by 14.4's restart policy once the runtime is up (14.3). If it runs as a separate host-level process/service, verify its own boot mechanism explicitly — do not assume it inherits from Docker.
 
-```bash
-launchctl list | grep -i cloudflared
-ps aux | grep '[c]loudflared'
-sudo launchctl print system/com.cloudflare.cloudflared 2>/dev/null
-```
+#### When Cloudflare Tunnel is present
 
-`cloudflared service install` normally registers a system LaunchDaemon, which starts at boot without requiring a user login (unlike the Colima LaunchAgent case above). If it is already registered and running, only confirm in the Cloudflare dashboard that the tunnel is `Healthy`/`Connected`. Reinstalling an already-correct service risks duplicate/conflicting configs.
+- Detect the existing installation/configuration first (`cloudflared tunnel list`, `~/.cloudflared/config.yml`, and the registered service — `launchctl`/`systemctl`) before touching anything.
+- Preserve existing tunnels; never create a duplicate tunnel or config for hostnames that already have one.
+- Verify `cloudflared` is registered as a proper system service (`cloudflared service install` → a `cloudflared.service` unit on Linux, a LaunchDaemon on macOS) rather than started ad hoc from a shell.
+- Confirm automatic reconnection after reboot: dashboard shows `Healthy`/`Connected`, or `cloudflared tunnel info <name>`.
+- After any recovery test, validate that every publicly routed hostname actually resolves through the tunnel.
+- Cloudflare Tunnel makes inbound port forwarding/opening unnecessary for public access — do not propose opening firewall ports as an alternative unless the user explicitly wants to move away from Tunnel.
 
-### 14.5 Tailscale auto-start
+### 14.6 Private network service auto-start
 
-Verify Tailscale reconnects without touching the Tailnet configuration:
+#### When Tailscale is present
 
-```bash
-launchctl list | grep -i tailscale
-/Applications/Tailscale.app/Contents/MacOS/Tailscale status
-```
+- Preserve its existing role; do not silently reconfigure ACLs, keys, or node settings as part of a boot-recovery task.
+- Distinguish explicitly between:
+  - private administrative access (SSH/admin over the Tailnet);
+  - Tailscale Serve (private HTTPS within the Tailnet);
+  - Tailscale Funnel (public HTTPS via Tailscale);
+  - public exposure handled by a different mechanism (e.g., Cloudflare Tunnel, a central reverse proxy).
+- Do not remove or replace any of these roles unless it's actually necessary for the task at hand, and only with the user's confirmation — e.g., do not disable Funnel just because a Cloudflare Tunnel was added, unless asked.
+- Verify auto-start: Linux `systemctl is-enabled tailscaled`; macOS the Tailscale app/`tailscaled`'s own launchd integration.
 
-The Tailscale macOS app and `tailscaled` are normally managed by the app/Homebrew installer's own launchd integration. Confirm it survives reboot; do not change ACLs, keys, or node settings as part of this phase. Tailscale remains the private/admin/SSH path; Cloudflare Tunnel remains the public path for applications — do not blur that boundary.
-
-### 14.6 Dependency ordering and health
+### 14.7 Dependency ordering and health
 
 Do not rely on container start order alone. Combine:
 
@@ -981,70 +996,63 @@ Do not rely on container start order alone. Combine:
 - application-level retry/backoff when connecting to the database/cache;
 - readiness/liveness endpoints exposed by the API.
 
-An API must not crash-loop permanently just because Postgres took a few extra seconds to become ready after a cold boot.
+An API must not crash-loop permanently just because the database took a few extra seconds to become ready after a cold boot.
 
-### 14.7 Nothing production-critical may depend on a Terminal session
+### 14.8 Nothing production-critical may depend on a Terminal session
 
-After this phase, none of Colima, Docker Engine, project containers (frontend/API/DB/cache/telemetry), cloudflared, or Tailscale may depend on an open Terminal window, `nohup`, `screen`, or `tmux`. Acceptable mechanisms are: launchd (LaunchAgent/LaunchDaemon), Homebrew services, and Docker's own `restart` policy.
+After this phase, none of the container runtime, project containers (frontend/API/DB/cache/telemetry), reverse proxy/tunnel, or private network service may depend on an open Terminal window, `nohup`, `screen`, or `tmux`. Acceptable mechanisms are: systemd units, launchd (LaunchAgent/LaunchDaemon), Homebrew services, the provider's own service manager, and the container runtime's own `restart` policy.
 
-### 14.8 Reboot test protocol
+### 14.9 Reboot test protocol
 
-Before physically rebooting, walk through and show the user:
+Before rebooting, walk through and show the user:
 
 1. volumes present and correct (`docker volume ls`);
-2. containers and their restart policy (14.3);
-3. Colima auto-start mechanism verified (14.2);
-4. cloudflared auto-start mechanism verified (14.4);
-5. Tailscale auto-start verified (14.5);
+2. containers and their restart policy (14.4);
+3. container runtime auto-start mechanism verified (14.3);
+4. reverse proxy/tunnel auto-start verified when present (14.5);
+5. private network service auto-start verified when present (14.6);
 6. no database migration/backup/long-running job currently in progress.
 
-**Ask for explicit confirmation before running `sudo reboot` or power-cycling the machine.**
+**Ask for explicit confirmation before rebooting** (`sudo reboot`, or the provider's restart action for a VPS).
 
-After the machine comes back, do **not** manually run `colima start`, `docker compose up`, `cloudflared tunnel run`, or equivalents. First check whether everything recovered on its own; manually starting something masks whether auto-recovery actually works.
+After the host comes back, do **not** manually start the runtime, run `docker compose up`, or run the tunnel/proxy command by hand. First check whether everything recovered on its own; manually starting something masks whether auto-recovery actually works.
 
-### 14.9 Post-reboot validation
+### 14.10 Post-reboot validation
 
 ```bash
-colima status
 docker info
 docker ps
 ps aux | grep '[c]loudflared'
 ```
 
+(add `colima status` on macOS + Colima, or `systemctl status docker` on Linux)
+
 Check every project's containers are `Up` and healthy, then validate externally:
 
-- each public hostname over HTTPS (the actual domains configured for the tunnel);
+- each public hostname over HTTPS (the actual domains configured for the proxy/tunnel), when public access exists;
 - login and at least one authenticated API call;
 - a database round-trip (not just "container is Up");
-- the Cloudflare Tunnel status (`Healthy`/`Connected` in the dashboard);
-- Tailscale/SSH access for private administration.
+- the tunnel/proxy status, when present (dashboard `Healthy`/`Connected`, or equivalent);
+- private-network/SSH access for administration, when present.
 
-### 14.10 Power-loss recovery
+### 14.11 Power-loss recovery
 
-Audit current power settings before changing anything:
+Audit current settings before proposing any change — never apply blind.
 
-```bash
-pmset -g custom
-```
+- **macOS**: `pmset -g custom` first; then, only if this host is dedicated to being a server, propose `sudo pmset -a autorestart 1`, and check that sleep is disabled (`Sleep`/`disksleep`/`displaysleep`), since a sleeping Mac cannot serve traffic even though it's technically "on."
+- **Linux bare-metal**: power-on-after-failure is typically a BIOS/UEFI setting, not something the OS controls; state that limitation rather than inventing an OS-level equivalent. If accessible remotely (IPMI/BMC), mention it as the actual control point.
+- **VPS/cloud**: the provider generally guarantees host availability; power-loss recovery at the OS level is usually not applicable — confirm this with the user instead of assuming a setting exists.
 
-Show the current state to the user first. If this Mac is dedicated to acting as a server, propose (do not silently apply):
+### 14.12 Success criteria for this phase
 
-```bash
-sudo pmset -a autorestart 1
-```
-
-Also check that sleep is disabled for a headless server (`Sleep`/`disksleep`/`displaysleep` in `pmset -g custom`), since a sleeping Mac cannot serve traffic even though it is technically "on." Treat this like any other host-level change: show the before state, propose the after state, and apply only with explicit confirmation.
-
-### 14.11 Success criteria for this phase
-
-This phase is only complete when the full chain below works with zero manual intervention:
+This phase is only complete when the applicable chain below works with zero manual intervention:
 
 ```text
-power returns → Mac powers on → macOS boots
-  → Colima → Docker
+host powers on → OS boots
+  → container runtime
       → project containers (DB/API/frontend) per project
-          → cloudflared → Cloudflare → public hostnames online
-  (in parallel) → Tailscale → SSH/private admin
+          → reverse proxy/tunnel (when present) → public hostnames online
+  (in parallel, when present) → private network service → SSH/private admin
 ```
 
 "Deploy works" and "deploy is done" are different states:
@@ -1055,7 +1063,7 @@ Deploy
 + auto-start
 + health checks
 + reboot recovery
-+ power-loss recovery
++ power-loss recovery (when applicable)
 + external access
 + documented rollback   = done
 ```
@@ -1123,13 +1131,17 @@ container environment variable, because Vite has already embedded the value.
 
 Do not assume a wrongful process. Inspect first; Colima may use SSH forwarding for ports published by containers.
 
-## Colima doesn't come back after a reboot
+## Colima doesn't come back after a reboot (macOS)
 
-Check whether Colima's auto-start relies on a LaunchAgent (user-level). LaunchAgents only run after login — if the Mac does not auto-login, Colima stays stopped until someone logs in. Check `pmset`/login options and whether FileVault is blocking automatic login (14.2).
+Check whether Colima's auto-start relies on a LaunchAgent (user-level). LaunchAgents only run after login — if the Mac does not auto-login, Colima stays stopped until someone logs in. Check login options and whether FileVault is blocking automatic login (14.3).
+
+## Docker doesn't come back after a reboot (Linux)
+
+Check `systemctl is-enabled docker`; some distros/managed images ship it disabled or masked. Also check `systemctl status docker` for a failed dependency (e.g., a network target not yet up) rather than assuming the package is broken (14.3).
 
 ## cloudflared shows `Down`/disconnected after a reboot but the process is running
 
-Check DNS/network readiness order — cloudflared may start before the network interface is fully up. Check `sudo launchctl print system/com.cloudflare.cloudflared` for exit/restart history rather than reinstalling the service.
+Check DNS/network readiness order — cloudflared may start before the network interface is fully up. On macOS, check `sudo launchctl print system/com.cloudflare.cloudflared`; on Linux, `systemctl status cloudflared` and `journalctl -u cloudflared` for exit/restart history — rather than reinstalling the service.
 
 ## Everything comes back except the app data looks reset
 
@@ -1230,11 +1242,11 @@ Before declaring success:
 [ ] Existing services remained intact
 [ ] Operation/rollback commands documented
 [ ] Push automation (if chosen): webhook delivery OK, validate branch filter, deploy lock works
-[ ] For a persistent macOS server: Colima auto-start verified (with login/FileVault implications checked)
-[ ] For a persistent macOS server: cloudflared auto-start verified and tunnel Healthy/Connected
-[ ] For a persistent macOS server: Tailscale auto-start verified, SSH/admin access confirmed
-[ ] For a persistent macOS server: full reboot recovery tested end-to-end with no manual commands
-[ ] For a persistent macOS server: power-loss recovery (`pmset autorestart`) reviewed with the user
+[ ] For a persistent server (macOS or Linux): container runtime auto-start verified (login/FileVault implications checked on macOS; `systemctl is-enabled docker` on Linux)
+[ ] For a persistent server: reverse proxy/tunnel auto-start verified when present (e.g., cloudflared registered as a system service, tunnel Healthy/Connected)
+[ ] For a persistent server: private network auto-start verified when present (e.g., Tailscale/tailscaled, SSH/admin access confirmed)
+[ ] For a persistent server: full reboot recovery tested end-to-end with no manual commands
+[ ] For a persistent server: power-loss recovery reviewed with the user when applicable (`pmset autorestart` on macOS; BIOS/IPMI on bare-metal Linux; not applicable on most VPS)
 ```
 
 ---
